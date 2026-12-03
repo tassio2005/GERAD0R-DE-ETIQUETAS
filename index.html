@@ -2246,9 +2246,14 @@ function salvarCadastro(lista) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(lista));
 }
 
-function volsPorCodigo(cod) {
+function volsPorCodigo(cod, desc) {
   const lista = carregarCadastro();
-  const item = lista.find(i => i.cod === String(cod).trim());
+  let item = lista.find(i => i.cod === String(cod).trim());
+  // Layout novo do DANFE não traz o código do produto (o nome vira o código): tenta pelo nome cadastrado
+  if (!item && desc) {
+    const norm = t => String(t || '').replace(/\s+/g, ' ').trim().toUpperCase();
+    item = lista.find(i => i.desc && norm(i.desc) === norm(desc));
+  }
   return item ? item.vols : null;
 }
 
@@ -2312,7 +2317,7 @@ function expandirSlots(produtos) {
   const slots = [];
   for (const p of produtos) {
     // Verificar se este produto tem volumes extras cadastrados
-    const volsExtras = volsPorCodigo(p.cod);
+    const volsExtras = volsPorCodigo(p.cod, p.desc);
     const q = p.qtde > 0 ? p.qtde : 1;
     for (let i = 0; i < q; i++) {
       // Cada unidade ocupa N volumes (padrão: 1, cadastro: N)
@@ -2544,6 +2549,68 @@ function itensEfetivosPlanilha(n) {
     });
   }
   return { lista: prods, origem: 'produtos da nota' };
+}
+
+// ── Itens do DANFE no LAYOUT NOVO (sem coluna CÓDIGO; cabeçalho "QTD / UN"; "CST:" e "CFOP:" empilhados) ──
+// Cada item começa na linha "CST:xxx" (coluna CST); a descrição fica à esquerda e QTD, VLR. UNIT., DESC. e
+// TOTAL ficam nas colunas do cabeçalho. O código do produto pode vir no início da descrição ("17706-CABO…");
+// quando não vier, o próprio nome serve de código.
+function extrairItensLayoutNovo(items) {
+  const X = it => it.transform[4], Y = it => it.transform[5];
+  const txt = it => String(it.str || '').trim();
+  const NUM = /^\d{1,3}(?:\.\d{3})*,\d+$|^\d+$/;
+  const BR = v => parseFloat(String(v).replace(/\./g, '').replace(',', '.'));
+  const cabDesc = items.find(it => /DESCRI[ÇC][ÃA]O\s+DOS\s+PRODUTOS/i.test(it.str));
+  if (!cabDesc) return [];
+  const yCab = Y(cabDesc);
+  const faixa = items.filter(it => txt(it) && Math.abs(Y(it) - yCab) < 16);
+  const cabQtd = faixa.find(it => /^QTD\s*\/?$|^QTDE\.?$/i.test(txt(it)));
+  if (!cabQtd) return [];
+  const xQtd = X(cabQtd), xDesc = X(cabDesc);
+  const rodape = items.filter(it => /DADOS\s+ADICIONAIS/i.test(it.str) && Y(it) < yCab).sort((a, b) => Y(b) - Y(a))[0];
+  const yBase = rodape ? Y(rodape) : -Infinity;
+  const corpo = items.filter(it => txt(it) && Y(it) < yCab - 6 && Y(it) > yBase);
+  const csts = corpo.filter(it => /^CST\s*:/i.test(txt(it)) && X(it) > xDesc && X(it) < xQtd - 15)
+    .sort((a, b) => Y(b) - Y(a));
+  if (!csts.length) return [];
+  const xCst = X(csts[0]);
+  // fronteiras entre itens: no meio entre o CST de um item e o do seguinte (descontando a altura das linhas da descrição)
+  const topo = i => i === 0 ? yCab - 6 : (Y(csts[i - 1]) + Y(csts[i])) / 2 - 7;
+  const fundo = i => i === csts.length - 1 ? yBase : (Y(csts[i]) + Y(csts[i + 1])) / 2 - 7;
+  // junta palavras da mesma linha (de cima para baixo, da esquerda para a direita); quebra de linha vira espaço
+  const junta = arr => {
+    const ord = arr.slice().sort((a, b) => (Y(b) - Y(a)) || (X(a) - X(b)));
+    let out = '', prev = null;
+    for (const it of ord) {
+      const s = txt(it); if (!s) continue;
+      if (!prev) out = s;
+      else if (Math.abs(Y(it) - Y(prev)) > 3) out += ' ' + s;
+      else out += ((X(it) - (X(prev) + (prev.width || 0))) > 1.5 ? ' ' : '') + s;
+      prev = it;
+    }
+    return out;
+  };
+  const NUMS = arr => arr.slice().sort((a, b) => X(a) - X(b)).map(txt);
+  const itens = [];
+  csts.forEach((cst, i) => {
+    const hi = topo(i), lo = fundo(i);
+    const bloco = corpo.filter(it => Y(it) <= hi + 0.5 && Y(it) > lo);
+    // a descrição vai até a coluna da quantidade (uma palavra pode passar da coluna CST); fora CST:/CFOP:
+    const descRaw = junta(bloco.filter(it => X(it) >= xDesc - 3 && X(it) < xQtd - 12 && !/^(CST|CFOP)\s*:/i.test(txt(it))));
+    // remove o lote (LT:), o NCM e o sufixo "DCR-E" (sem tirar unidades como "5 KG", que fazem parte do nome)
+    const d = descRaw.replace(/\s+LT\s*:.*$/i, '').replace(/\s+NCM\s*:.*$/i, '').replace(/\s+DCR\s*-?\s*E\b.*$/i, '')
+      .replace(/\s+/g, ' ').trim();
+    // valores da direita da quantidade, da esquerda para a direita: [QTD, VLR.UNIT., DESC., TOTAL, ...]
+    const nums = NUMS(bloco.filter(it => X(it) >= xQtd - 12 && NUM.test(txt(it))));
+    const qtde = nums.length ? BR(nums[0]) : 1;
+    const total = nums.length >= 4 ? Math.round(BR(nums[3]) * 100) / 100 : null;
+    // código do produto no início da descrição ("03875-ESTEIRA ATHLETIC…"): vira o código; senão, o próprio nome
+    const mCod = d.match(/^(\d[0-9A-Za-z]{2,9})\s*-\s*(.+)$/);
+    const cod = mCod ? mCod[1] : d;
+    const desc = mCod ? mCod[2].trim() : d;
+    if (desc.length >= 3) itens.push({ cod, desc, qtde: qtde > 0 ? qtde : 1, total: (total != null && !isNaN(total)) ? total : null });
+  });
+  return itens;
 }
 
 function extrairNota(items){
@@ -2976,19 +3043,12 @@ function extrairNota(items){
   produtos = produtos.map(({ _y, ...p }) => p);
 
   // Extrai "Pedido do cliente: XXXXX" E "Pedido: XXXXX" separadamente
-  let pedidoCliente='';
-  let pedido='';
-  for(const t of textos){
-    if(!pedido){
-      const m1=t.match(/^Pedido\s*:\s*(\d+)/i);
-      if(m1){pedido=m1[1];}
-    }
-    if(!pedidoCliente){
-      const m2=t.match(/Pedido\s+do\s+cliente\s*:\s*(\d+)/i);
-      if(m2){pedidoCliente=m2[1];}
-    }
-    if(pedido && pedidoCliente) break;
-  }
+  // Layout novo: "Obs DANFE: Pedido: 21627" e "Pedido do cliente: ECOM-35147" (pode quebrar em duas linhas)
+  const textoCorrido = textos.join(' ');
+  const mPed = textoCorrido.match(/Pedido\s*:\s*(\d+)/i);
+  const mPedCli = textoCorrido.match(/Pedido\s+do\s+cliente\s*:\s*([A-Za-z0-9][\w\-\/]*)/i);
+  const pedido = mPed ? mPed[1] : '';
+  const pedidoCliente = mPedCli ? mPedCli[1] : '';
 
   // ─── EXTRAÇÃO DA TRANSPORTADORA ────────────────────────────────────────────
   // No DANFE, o bloco TRANSPORTADOR tem: label "RAZAO SOCIAL" à esquerda e
@@ -3137,7 +3197,12 @@ function extrairNota(items){
 
   const extrasPDF = extrairExtrasDanfePDF(items, textos, produtos);
   let itensPlan = extrairItensPorGeometria(items);
+  if (!itensPlan.length) itensPlan = extrairItensLayoutNovo(items);
   if (!itensPlan.length) itensPlan = extrairItensPorNCM(textos);
+  // Layout novo (sem CÓDIGO): a lista de produtos vem da própria tabela fiscal
+  if (!produtos.length && itensPlan.length) {
+    produtos = itensPlan.map(i => ({ cod: i.cod, desc: i.desc, qtde: i.qtde || 1, total: i.total }));
+  }
   const usados = new Set();
   produtos.forEach(p => {
     if (p.total != null) return;
@@ -3551,6 +3616,13 @@ async function processarPDFs(files) {
             mapaNFparaIndicePDF[nota.nf] = indicePDF;
             notasNovas++;
           }
+        } else if (nota && nota.nf && !nota.destinatario && notas.find(n => n.nf === nota.nf)) {
+          // Página de continuação da mesma nota (a tabela de itens continua na página seguinte)
+          const existing = notas.find(n => n.nf === nota.nf);
+          (nota.produtos || []).forEach(prod => existing.produtos.push(prod));
+          (nota.itensPlan || []).forEach(i => { if (!existing.itensPlan) existing.itensPlan = []; existing.itensPlan.push(i); });
+          if (!existing.pedido && nota.pedido) existing.pedido = nota.pedido;
+          if (!existing.pedidoCliente && nota.pedidoCliente) existing.pedidoCliente = nota.pedidoCliente;
         } else {
           // Fallback: página pode conter 2 DANFEs (frente+verso)
           const ys = content.items.map(it => it.transform[5]);
@@ -8025,7 +8097,7 @@ function verificarNotasAntesDeImprimir(lista) {
       // produtos cadastrados com N volumes por unidade: a nota não pode ter menos volumes que isso
       let minimo = 0;
       for (const p of n.produtos) {
-        const v = volsPorCodigo(p.cod);
+        const v = volsPorCodigo(p.cod, p.desc);
         if (v) minimo += (p.qtde > 0 ? p.qtde : 1) * v;
       }
       if (minimo && vols < minimo) aviso('Volumes (' + vols + ') menor que o cadastro de produtos indica (' + minimo + ')');
