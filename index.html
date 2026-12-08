@@ -8432,6 +8432,21 @@ function abrirDadosPlanilha() {
       campos.appendChild(lblDoc); campos.appendChild(lblEm);
       bloco.appendChild(campos);
 
+      // Datas que vão para a planilha: solicitação (padrão = hoje, como no romaneio) e expedição
+      const campos2 = document.createElement('div'); campos2.className = 'dp-campos'; campos2.style.marginTop = '6px';
+      const lblSol = document.createElement('label'); lblSol.textContent = 'Solicitação ';
+      const inSol = document.createElement('input'); inSol.type = 'date'; inSol.style.colorScheme = 'dark';
+      inSol.value = dataBrParaIso(n.dataSolicitacao) || dataBrParaIso(dataHojeBr());
+      inSol.onchange = () => { n.dataSolicitacao = dataIsoParaBr(inSol.value); salvar(); };
+      lblSol.appendChild(inSol);
+      const lblExp = document.createElement('label'); lblExp.textContent = 'Expedição ';
+      const inExp = document.createElement('input'); inExp.type = 'date'; inExp.style.colorScheme = 'dark';
+      inExp.value = dataBrParaIso(n.dataExpedicao);
+      inExp.onchange = () => { n.dataExpedicao = dataIsoParaBr(inExp.value); salvar(); };
+      lblExp.appendChild(inExp);
+      campos2.appendChild(lblSol); campos2.appendChild(lblExp);
+      bloco.appendChild(campos2);
+
       const totaisXml = {};
       ((n._danfe && n._danfe.produtos) || []).forEach(p => { if (p.cod) totaisXml[p.cod] = p.vProd; });
       const ef = itensEfetivosPlanilha(n);
@@ -8513,6 +8528,20 @@ function configurarQRExpedicao() {
   showMsg('✅ QR de expedição configurado. Ele sai na próxima vez que gerar o romaneio.', 'ok');
 }
 
+// Conversões de data: a tela guarda dd/mm/aaaa; o campo de data do navegador usa aaaa-mm-dd
+function dataHojeBr() {
+  const h = new Date();
+  return String(h.getDate()).padStart(2, '0') + '/' + String(h.getMonth() + 1).padStart(2, '0') + '/' + h.getFullYear();
+}
+function dataBrParaIso(s) {
+  const m = String(s || '').match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  return m ? m[3] + '-' + m[2] + '-' + m[1] : '';
+}
+function dataIsoParaBr(s) {
+  const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? m[3] + '/' + m[2] + '/' + m[1] : '';
+}
+
 // Dados da nota no formato que o script da planilha usa para criar a linha quando a NF não existe nela
 function dadosNotaParaPlanilha(n) {
   const d = n._danfe || {};
@@ -8531,7 +8560,9 @@ function dadosNotaParaPlanilha(n) {
   return {
     nf: digs(n.nf).replace(/^0+/, ''),
     serie: digs(n.serie).replace(/^0+/, ''),
-    emissao, cliente: String(n.destinatario || '').trim(), doc, produtos
+    emissao, cliente: String(n.destinatario || '').trim(), doc, produtos,
+    solicitacao: n.dataSolicitacao || dataHojeBr(),
+    expedicao: n.dataExpedicao || ''
   };
 }
 
