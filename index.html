@@ -802,8 +802,9 @@ tr.dragging{opacity:.35}
 <div id="historicoModal" onclick="if(event.target===this)fecharHistorico()" style="display:none;position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.75);align-items:center;justify-content:center">
   <div style="background:var(--panel);border:1px solid #34d399;width:min(560px,95vw);max-height:85vh;overflow-y:auto;padding:28px;position:relative">
     <button onclick="fecharHistorico()" style="position:absolute;top:14px;right:16px;background:none;border:none;color:var(--muted);cursor:pointer;font-size:18px">&#10005;</button>
-    <div style="font-family:'Space Mono',monospace;font-size:13px;font-weight:700;color:#34d399;letter-spacing:.08em;text-transform:uppercase;margin-bottom:6px;border-bottom:1px solid var(--border);padding-bottom:12px">🕐 Histórico de Hoje</div>
-    <div style="font-family:'Space Mono',monospace;font-size:10px;color:var(--muted);margin-bottom:16px">Sessões salvas automaticamente. Limpa à meia-noite.</div>
+    <div style="font-family:'Space Mono',monospace;font-size:13px;font-weight:700;color:#34d399;letter-spacing:.08em;text-transform:uppercase;margin-bottom:6px;border-bottom:1px solid var(--border);padding-bottom:12px">🕐 Histórico</div>
+    <div style="font-family:'Space Mono',monospace;font-size:10px;color:var(--muted);margin-bottom:16px">Sessões salvas automaticamente e mantidas por 1 mês. Dias anteriores guardam as 5 últimas sessões de cada dia.</div>
+    <select id="historicoDia" onchange="abrirHistorico(true)" title="Filtrar por dia" style="width:100%;box-sizing:border-box;margin-bottom:6px;padding:8px 10px;background:var(--bg,#111);border:1px solid var(--border);color:var(--text);font-family:'Space Mono',monospace;font-size:12px"><option value="">📅 Todos os dias</option></select>
     <div id="historicoLista"></div>
   </div>
 </div>
@@ -6784,15 +6785,49 @@ function hojeStr() {
   return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
 }
 
+var HIST_DIAS = 31;          // quantos dias o histórico guarda
+var HIST_MAX_HOJE = 50;      // sessões guardadas do dia atual
+var HIST_MAX_ANTERIOR = 5;   // sessões guardadas por dia anterior (poupa espaço do navegador)
+
+function historicoDataLimite() {
+  var d = new Date();
+  d.setDate(d.getDate() - HIST_DIAS);
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+
+// Aplica a retenção: remove o que passou de 1 mês e enxuga os dias anteriores
+function historicoAparar(hist) {
+  var hoje = hojeStr(), limite = historicoDataLimite();
+  hist = hist.filter(function(s){ return s.data && s.data >= limite; });
+  var porDia = {};
+  hist.forEach(function(s){ (porDia[s.data] = porDia[s.data] || []).push(s); });
+  var out = [];
+  Object.keys(porDia).sort().forEach(function(dia){
+    var max = dia === hoje ? HIST_MAX_HOJE : HIST_MAX_ANTERIOR;
+    out = out.concat(porDia[dia].slice(-max));
+  });
+  return out;
+}
+
+// Grava; se o navegador ficar sem espaço, descarta o dia mais antigo e tenta de novo
+function historicoGravar(hist) {
+  hist = historicoAparar(hist);
+  while (true) {
+    try { localStorage.setItem(HIST_KEY, JSON.stringify(hist)); return hist; }
+    catch(e) {
+      var hoje = hojeStr();
+      var maisAntigo = hist.length ? hist[0].data : null;
+      if (!maisAntigo || maisAntigo === hoje) throw e;
+      hist = hist.filter(function(s){ return s.data !== maisAntigo; });
+    }
+  }
+}
+
 function historicoLimparAntigos() {
   try {
     var raw = localStorage.getItem(HIST_KEY);
     if (!raw) return;
-    var hist = JSON.parse(raw);
-    var hoje = hojeStr();
-    // Remove sessões de outros dias
-    hist = hist.filter(function(s){ return s.data === hoje; });
-    localStorage.setItem(HIST_KEY, JSON.stringify(hist));
+    historicoGravar(JSON.parse(raw));
   } catch(e) {}
 }
 
@@ -6823,9 +6858,7 @@ function historicoSalvar() {
         notas: JSON.parse(JSON.stringify(notas))
       });
     }
-    // Mantém no máximo 50 sessões
-    if (hist.length > 50) hist = hist.slice(-50);
-    localStorage.setItem(HIST_KEY, JSON.stringify(hist));
+    historicoGravar(hist);
   } catch(e) {
     if(e && (e.name === 'QuotaExceededError' || e.code === 22)){
       showMsg('⚠️ Armazenamento local cheio! O histórico de sessões de hoje não pôde ser salvo. Remova notas antigas do arquivo (☰) para liberar espaço.', 'err');
@@ -6842,7 +6875,7 @@ function historicoCarregar(idx) {
     var hist = JSON.parse(raw);
     var sessao = hist[idx];
     if (!sessao) return;
-    if (!confirm('Carregar sessão das ' + sessao.hora + ' (' + sessao.qtdNotas + ' nota(s))?\nAs notas atuais serão substituídas.')) return;
+    if (!confirm('Carregar sessão de ' + fmtDiaHist(sessao.data) + ' às ' + sessao.hora + ' (' + sessao.qtdNotas + ' nota(s))?\nAs notas atuais serão substituídas.')) return;
 
     notas = JSON.parse(JSON.stringify(sessao.notas));
     fecharHistorico();
@@ -6858,7 +6891,7 @@ function historicoCarregar(idx) {
     document.getElementById('statPeso').textContent = totalPeso > 0 ? totalPeso.toFixed(2).replace('.',',') + ' kg' : '—';
     inicializarTranspAtivas();
     renderTabela();
-    showMsg('✔ Sessão das ' + sessao.hora + ' restaurada · ' + notas.length + ' nota(s).', 'ok');
+    showMsg('✔ Sessão de ' + fmtDiaHist(sessao.data) + ' às ' + sessao.hora + ' restaurada · ' + notas.length + ' nota(s).', 'ok');
   } catch(e) {
     showMsg('❌ Erro ao carregar sessão.', 'err');
   }
@@ -6872,23 +6905,46 @@ function historicoExcluir(idx, e) {
     var hist = JSON.parse(raw);
     hist.splice(idx, 1);
     localStorage.setItem(HIST_KEY, JSON.stringify(hist));
-    abrirHistorico();
+    abrirHistorico(true);
   } catch(e) {}
 }
 
-function abrirHistorico() {
+function fmtDiaHist(d) { return d.slice(8,10) + '/' + d.slice(5,7) + '/' + d.slice(0,4); }
+
+// Preenche o filtro com os dias que têm sessão (mais recente primeiro)
+function historicoMontarFiltro(hist) {
+  var sel = document.getElementById('historicoDia');
+  var atual = sel.value, hoje = hojeStr(), dias = [];
+  hist.forEach(function(s){ if (dias.indexOf(s.data) < 0) dias.push(s.data); });
+  dias.sort().reverse();
+  sel.innerHTML = '<option value="">📅 Todos os dias (' + dias.length + ')</option>' + dias.map(function(d){
+    var n = hist.filter(function(s){ return s.data === d; }).length;
+    return '<option value="' + d + '">' + fmtDiaHist(d) + (d === hoje ? ' · hoje' : '') + ' — ' + n + ' sessão(ões)</option>';
+  }).join('');
+  if (dias.indexOf(atual) >= 0) sel.value = atual;
+}
+
+function abrirHistorico(manterFiltro) {
   historicoLimparAntigos();
   var lista = document.getElementById('historicoLista');
   try {
     var raw = localStorage.getItem(HIST_KEY);
     var hist = raw ? JSON.parse(raw) : [];
+    if (manterFiltro !== true) document.getElementById('historicoDia').value = '';
+    historicoMontarFiltro(hist);
+    var filtroDia = document.getElementById('historicoDia').value;
     if (!hist.length) {
-      lista.innerHTML = '<div style="font-family:Space Mono,monospace;font-size:12px;color:var(--muted);text-align:center;padding:32px 0">Nenhuma sessão salva hoje.</div>';
+      lista.innerHTML = '<div style="font-family:Space Mono,monospace;font-size:12px;color:var(--muted);text-align:center;padding:32px 0">Nenhuma sessão salva nos últimos 31 dias.</div>';
     } else {
       // Mais recentes primeiro
-      var html = '';
+      var html = '', diaAtual = '';
       for (var i = hist.length - 1; i >= 0; i--) {
         var s = hist[i];
+        if (filtroDia && s.data !== filtroDia) continue;
+        if (s.data !== diaAtual) {
+          diaAtual = s.data;
+          html += '<div style="font-family:Space Mono,monospace;font-size:11px;font-weight:700;color:#34d399;margin:14px 0 8px;letter-spacing:.06em">' + fmtDiaHist(s.data) + (s.data === hojeStr() ? ' · HOJE' : '') + '</div>';
+        }
         var iReal = i; // captura para onclick
         html += '<div onclick="historicoCarregar(' + iReal + ')" style="display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--border);margin-bottom:8px;cursor:pointer;transition:border-color .15s;border-radius:2px" onmouseover="this.style.borderColor=\'#34d399\'" onmouseout="this.style.borderColor=\'var(--border)\'">'
           + '<div style="font-size:22px">📋</div>'
@@ -6903,7 +6959,7 @@ function abrirHistorico() {
           + '<button onclick="historicoExcluir(' + iReal + ', event)" style="background:none;border:none;color:var(--muted);cursor:pointer;font-size:16px;padding:4px 8px;line-height:1" title="Excluir">🗑</button>'
           + '</div>';
       }
-      lista.innerHTML = html;
+      lista.innerHTML = html || '<div style="font-family:Space Mono,monospace;font-size:12px;color:var(--muted);text-align:center;padding:32px 0">Nenhuma sessão neste dia.</div>';
     }
   } catch(e) {
     lista.innerHTML = '<div style="font-family:Space Mono,monospace;font-size:12px;color:var(--muted)">Erro ao ler histórico.</div>';
