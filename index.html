@@ -717,6 +717,9 @@ tr.dragging{opacity:.35}
         <span id="transpDropArrow" style="font-size:10px;transition:transform .2s">▼</span>
       </button>
       <div id="transpDropPanel" onclick="event.stopPropagation()" style="display:none;position:absolute;top:calc(100% + 4px);left:0;min-width:260px;max-width:340px;background:var(--panel);border:1px solid var(--accent);z-index:999;box-shadow:0 8px 24px rgba(0,0,0,.5)">
+        <div style="padding:8px 10px;border-bottom:1px solid var(--border)">
+          <input type="text" id="transpBusca" placeholder="🔍 Digite a transportadora..." autocomplete="off" oninput="transpBuscar()" onkeydown="transpBuscaTecla(event)" style="width:100%;box-sizing:border-box;padding:7px 10px;background:transparent;border:1px solid var(--border);border-radius:2px;color:var(--text);font-family:'Space Mono',monospace;font-size:12px;outline:none">
+        </div>
         <div style="padding:8px 12px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px">
           <input type="checkbox" id="transpSelAll" checked style="accent-color:var(--accent)" onchange="transpToggleAll(this.checked)">
           <label for="transpSelAll" style="font-family:'Space Mono',monospace;font-size:11px;color:var(--muted);cursor:pointer;user-select:none">SELECIONAR TODAS</label>
@@ -3712,6 +3715,7 @@ function fmtNF(nf){return nf.length>=5?nf.slice(0,-3)+'.'+nf.slice(-3):nf}
 // ── FILTRO TRANSPORTADORA ESTILO EXCEL ──────────────────────────────────────
 let transpAtivas = new Set(); // transportadoras marcadas (vazio = todas)
 let transpDropAberto = false;
+let transpAntesDeAbrir = null; // seleção em vigor, restaurada se fechar sem "Aplicar"
 
 function getTranspUnicas(){
   const todas = [...new Set(notas.map(n => (n.transportadora||'').trim()||'__sem__'))].sort((a,b)=>{
@@ -3750,35 +3754,69 @@ function renderTranspList(){
       <input type="checkbox" id="${id}" data-val="${t}" ${checked?'checked':''} style="accent-color:var(--accent);flex-shrink:0" onchange="transpItemChange()">
       ${label}
     </label>`;
-  }).join('');
-  // Atualiza "selecionar todas"
+  }).join('') + '<div id="transpVazio" style="display:none;padding:12px;text-align:center;color:var(--muted);font-size:11px">Nenhuma transportadora encontrada.</div>';
+  transpAtualizarVisiveis();
+}
+
+function transpNormalizar(s){
+  return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+}
+
+function transpCombina(t, q){
+  return transpNormalizar(t === '__sem__' ? '(sem transportadora)' : t).includes(q);
+}
+
+// Mostra só as linhas que combinam com o texto digitado e atualiza o "selecionar todas"
+function transpAtualizarVisiveis(){
+  const q = transpNormalizar(document.getElementById('transpBusca').value);
+  const checks = [...document.querySelectorAll('#transpList input[type=checkbox]')];
+  let visiveis = 0, marcadas = 0;
+  checks.forEach(c => {
+    const ok = transpCombina(c.dataset.val, q);
+    c.parentElement.style.display = ok ? 'flex' : 'none';
+    if(ok){ visiveis++; if(c.checked) marcadas++; }
+  });
   const allCb = document.getElementById('transpSelAll');
   if(allCb){
-    allCb.checked = transpAtivas.size === todas.length;
-    allCb.indeterminate = transpAtivas.size > 0 && transpAtivas.size < todas.length;
+    allCb.checked = visiveis > 0 && marcadas === visiveis;
+    allCb.indeterminate = marcadas > 0 && marcadas < visiveis;
   }
+  const vazio = document.getElementById('transpVazio');
+  if(vazio) vazio.style.display = visiveis ? 'none' : 'block';
+}
+
+// Ao digitar, marca apenas as transportadoras encontradas (como no filtro do Excel)
+function transpBuscar(){
+  const q = transpNormalizar(document.getElementById('transpBusca').value);
+  transpAtivas = q
+    ? new Set(getTranspUnicas().filter(t => transpCombina(t, q)))
+    : new Set(transpAntesDeAbrir);
+  renderTranspList();
+}
+
+function transpBuscaTecla(e){
+  if(e.key === 'Enter'){ e.preventDefault(); transpAplicar(); }
+  if(e.key === 'Escape'){ e.preventDefault(); fecharTranspDrop(); }
 }
 
 function transpItemChange(){
   const checks = document.querySelectorAll('#transpList input[type=checkbox]');
   transpAtivas = new Set([...checks].filter(c=>c.checked).map(c=>c.dataset.val));
-  const allCb = document.getElementById('transpSelAll');
-  const todas = getTranspUnicas();
-  if(allCb){
-    allCb.checked = transpAtivas.size === todas.length;
-    allCb.indeterminate = transpAtivas.size > 0 && transpAtivas.size < todas.length;
-  }
+  transpAtualizarVisiveis();
 }
 
 function transpToggleAll(checked){
-  const todas = getTranspUnicas();
-  transpAtivas = checked ? new Set(todas) : new Set();
+  const q = transpNormalizar(document.getElementById('transpBusca').value);
+  getTranspUnicas().filter(t => transpCombina(t, q)).forEach(t => checked ? transpAtivas.add(t) : transpAtivas.delete(t));
   renderTranspList();
 }
 
 function transpAplicar(){
   const todas = getTranspUnicas();
+  // Busca sem nenhum resultado: mantém o menu aberto em vez de mostrar todas
+  if(document.getElementById('transpBusca').value.trim() && transpAtivas.size === 0) return;
   if(transpAtivas.size === 0) transpAtivas = new Set(todas); // se desmarcou tudo, mostra tudo
+  transpAntesDeAbrir = null; // confirmado
   atualizarBotaoTransp();
   fecharTranspDrop();
   renderTabela();
@@ -3790,10 +3828,23 @@ function toggleTranspDrop(e){
   transpDropAberto = !transpDropAberto;
   panel.style.display = transpDropAberto ? 'block' : 'none';
   document.getElementById('transpDropArrow').style.transform = transpDropAberto ? 'rotate(180deg)' : '';
-  if(transpDropAberto) renderTranspList();
+  if(transpDropAberto){
+    transpAntesDeAbrir = new Set(transpAtivas);
+    const busca = document.getElementById('transpBusca');
+    busca.value = '';
+    renderTranspList();
+    busca.focus();
+  } else {
+    transpDescartar();
+  }
+}
+
+function transpDescartar(){
+  if(transpAntesDeAbrir){ transpAtivas = transpAntesDeAbrir; transpAntesDeAbrir = null; }
 }
 
 function fecharTranspDrop(){
+  transpDescartar();
   transpDropAberto = false;
   const panel = document.getElementById('transpDropPanel');
   if(panel) panel.style.display = 'none';
@@ -4144,7 +4195,7 @@ function renderNotasPanel(){
     const todasMarcadas = nfsVisiveis.length>0 && nfsVisiveis.every(nf=>notasPainelMarcadas.has(nf));
     checkAllEl.checked = todasMarcadas;
     checkAllEl.disabled = nfsVisiveis.length===0;
-    if(labelAllEl) labelAllEl.textContent = todasMarcadas ? 'Desmarcar todas' : 'Marcar todas' + (q ? ' (filtradas)' : '');
+    if(labelAllEl) labelAllEl.textContent = todasMarcadas ? 'Desmarcar todas' : 'Marcar todas' + (document.getElementById('notasPanelSearch')?.value.trim() ? ' (filtradas)' : '');
   }
 
   if(foot) foot.innerHTML = `
