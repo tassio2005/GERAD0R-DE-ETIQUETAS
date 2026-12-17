@@ -340,6 +340,14 @@ tr.dragging{opacity:.35}
   .notas-panel-search input:focus{border-color:var(--accent)}
   .notas-panel-search select{width:100%;background:#161714;border:1px solid var(--border);color:var(--text);padding:8px 10px;font-family:'Space Mono',monospace;font-size:12px;outline:none;margin-top:8px;color-scheme:dark;border-radius:0;cursor:pointer}
   .notas-panel-search select:focus{border-color:var(--accent)}
+  #npTranspBtn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;background:#161714;border:1px solid var(--border);color:var(--text);padding:8px 10px;font-family:'Space Mono',monospace;font-size:12px;margin-top:8px;cursor:pointer;text-align:left}
+  #npTranspBtn:hover,#npTranspBtn.ativo{border-color:var(--accent)}
+  #npTranspBox{margin-top:4px;border:1px solid var(--border);background:#161714}
+  #npTranspBox label{display:flex;align-items:center;gap:10px;padding:7px 10px;cursor:pointer;font-family:'Space Mono',monospace;font-size:12px;color:var(--text);user-select:none;border-bottom:1px solid var(--border)}
+  #npTranspBox label:hover{background:rgba(212,245,60,.06)}
+  #npTranspBox input{accent-color:var(--accent);flex-shrink:0;width:auto}
+  #npTranspBox .npt-all{font-size:11px;color:var(--muted)}
+  #npTranspList{max-height:170px;overflow-y:auto}
   .notas-panel-search .npf-datas{display:flex;align-items:center;gap:6px;margin-top:8px;font-family:'Space Mono',monospace;font-size:10px;color:var(--muted)}
   .notas-panel-search .npf-datas input{width:auto;flex:1;min-width:0;padding:6px;color-scheme:dark}
   .notas-panel-search .npf-datas button{background:none;border:1px solid var(--border);color:var(--muted);cursor:pointer;padding:5px 8px;font-size:11px}
@@ -371,9 +379,13 @@ tr.dragging{opacity:.35}
   </div>
   <div class="notas-panel-search">
     <input type="text" id="notasPanelSearch" placeholder="🔍 NF, cliente, produto ou código..." oninput="renderNotasPanel()">
-    <select id="notasPanelTransp" onchange="renderNotasPanel()" title="Filtrar por transportadora">
-      <option value="">🚚 Todas as transportadoras</option>
-    </select>
+    <button type="button" id="npTranspBtn" onclick="togglePainelTranspBox()" title="Escolher quais transportadoras aparecem">
+      <span>🚚 <span id="npTranspLabel">Todas as transportadoras</span></span><span id="npTranspArrow" style="font-size:10px">▼</span>
+    </button>
+    <div id="npTranspBox" style="display:none">
+      <label class="npt-all"><input type="checkbox" id="npTranspAll" onchange="painelTranspTodas(this.checked)"> <span>MARCAR TODAS</span></label>
+      <div id="npTranspList"></div>
+    </div>
     <div class="npf-datas">
       <span>📅</span>
       <input type="date" id="notasPanelDe" onchange="renderNotasPanel()" title="Emissão a partir de">
@@ -4115,24 +4127,60 @@ function fecharNotasPanel(){
 // Set de NFs marcadas no painel para extração em lote (independente da seleção da tabela)
 var notasPainelMarcadas = new Set();
 
+// Transportadoras DESMARCADAS na caixa do painel (guardadas no navegador). Novas transportadoras entram marcadas.
+var PAINEL_TRANSP_KEY = 'etiq_painel_transp_off';
+var painelTranspOff = new Set(); // ficou de fora
+try { painelTranspOff = new Set(JSON.parse(localStorage.getItem(PAINEL_TRANSP_KEY) || '[]')); } catch(e) {}
+var painelTranspChaves = []; // transportadoras existentes no arquivo (para "marcar todas")
+
+function painelTranspSalvar(){
+  try { localStorage.setItem(PAINEL_TRANSP_KEY, JSON.stringify([...painelTranspOff])); } catch(e) {}
+}
+function togglePainelTranspBox(){
+  const box = document.getElementById('npTranspBox');
+  const abrir = box.style.display === 'none';
+  box.style.display = abrir ? 'block' : 'none';
+  document.getElementById('npTranspArrow').textContent = abrir ? '▲' : '▼';
+}
+function painelTranspItem(cb){
+  if(cb.checked) painelTranspOff.delete(cb.dataset.val); else painelTranspOff.add(cb.dataset.val);
+  painelTranspSalvar();
+  renderNotasPanel();
+}
+function painelTranspTodas(marcar){
+  painelTranspChaves.forEach(k => marcar ? painelTranspOff.delete(k) : painelTranspOff.add(k));
+  painelTranspSalvar();
+  renderNotasPanel();
+}
 function atualizarOpcoesTranspPainel(arq){
-  const sel = document.getElementById('notasPanelTransp');
-  if(!sel) return;
-  const atual = sel.value;
+  const lista = document.getElementById('npTranspList');
+  if(!lista) return;
   const mapa = new Map();
   Object.values(arq).forEach(n => {
     const k = (n.transportadora||'').trim() || '__sem__';
     if(!mapa.has(k)) mapa.set(k, k === '__sem__' ? '— sem transportadora —' : k);
   });
   const ordenadas = [...mapa.entries()].sort((a,b) => a[1].localeCompare(b[1], 'pt-BR'));
-  sel.innerHTML = '<option value="">🚚 Todas as transportadoras</option>' +
-    ordenadas.map(([k,l]) => '<option value="' + k.replace(/"/g,'&quot;') + '">' + l + '</option>').join('');
-  if(mapa.has(atual)) sel.value = atual;
+  painelTranspChaves = ordenadas.map(e => e[0]);
+  const rolagem = lista.scrollTop;
+  lista.innerHTML = ordenadas.map(([k,l]) =>
+    '<label><input type="checkbox" data-val="' + k.replace(/"/g,'&quot;') + '"' + (painelTranspOff.has(k) ? '' : ' checked') + ' onchange="painelTranspItem(this)"> <span>' + l.replace(/</g,'&lt;') + '</span></label>'
+  ).join('') || '<div style="padding:10px;font-size:11px;color:var(--muted)">Nenhuma transportadora ainda.</div>';
+  lista.scrollTop = rolagem;
+  const marcadas = painelTranspChaves.filter(k => !painelTranspOff.has(k));
+  const all = document.getElementById('npTranspAll');
+  all.checked = painelTranspChaves.length > 0 && marcadas.length === painelTranspChaves.length;
+  all.indeterminate = marcadas.length > 0 && marcadas.length < painelTranspChaves.length;
+  const lbl = document.getElementById('npTranspLabel');
+  lbl.textContent = marcadas.length === painelTranspChaves.length ? 'Todas as transportadoras'
+    : marcadas.length === 0 ? 'Nenhuma marcada'
+    : marcadas.length === 1 ? (marcadas[0] === '__sem__' ? '(sem transportadora)' : marcadas[0])
+    : marcadas.length + ' de ' + painelTranspChaves.length + ' transportadoras';
+  document.getElementById('npTranspBtn').classList.toggle('ativo', marcadas.length !== painelTranspChaves.length);
 }
 // Filtro único do painel (usado pela lista e por "Marcar todas")
 function filtrarItensPainel(itens){
   const q = (document.getElementById('notasPanelSearch')?.value || '').toLowerCase().trim();
-  const fTransp = document.getElementById('notasPanelTransp')?.value || '';
   const fDe = document.getElementById('notasPanelDe')?.value || '';
   const fAte = document.getElementById('notasPanelAte')?.value || '';
   return itens.filter(n => {
@@ -4142,7 +4190,7 @@ function filtrarItensPainel(itens){
         .join(' ').toLowerCase();
       if(!textoBusca.includes(q)) return false;
     }
-    if(fTransp && ((n.transportadora||'').trim() || '__sem__') !== fTransp) return false;
+    if(painelTranspOff.has((n.transportadora||'').trim() || '__sem__')) return false;
     if(fDe || fAte){
       const dt = dataNotaISO(n, 'emissao');
       if(!dt) return false;
@@ -4154,7 +4202,7 @@ function filtrarItensPainel(itens){
 }
 function limparFiltrosPainel(){
   ['notasPanelSearch','notasPanelDe','notasPanelAte'].forEach(id => { const el = document.getElementById(id); if(el) el.value = ''; });
-  const t = document.getElementById('notasPanelTransp'); if(t) t.value = '';
+  painelTranspOff.clear(); painelTranspSalvar();
   renderNotasPanel();
 }
 function renderNotasPanel(){
