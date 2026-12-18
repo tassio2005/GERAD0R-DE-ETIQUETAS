@@ -3337,7 +3337,7 @@ function criarNotaDeObjeto(obj) {
     cep:           obj.cep           || '',
     pedido:        obj.pedido        || '',
     pedidoCliente: obj.pedidoCliente || '',
-    transportadora:obj.transportadora|| '',
+    transportadora:limparNomeTransp(obj.transportadora)|| '',
     natureza:      obj.natureza      || '',
     emissao:       obj.emissao       || '',
     doc:           obj.doc           || '',
@@ -3457,7 +3457,7 @@ function processarXMLs(files) {
 
     // ── Transportadora / volumes ─────────────────────────────
     const transpEl      = tags(inf, 'transporta')[0];
-    const transportadora = transpEl ? tag(transpEl, 'xNome') : '';
+    const transportadora = transpEl ? limparNomeTransp(tag(transpEl, 'xNome')) : '';
     const transpCNPJ      = transpEl ? tag(transpEl, 'CNPJ') : '';
     const transpEnder      = transpEl ? tag(transpEl, 'xEnder') : '';
     const transpMun          = transpEl ? tag(transpEl, 'xMun') : '';
@@ -3721,6 +3721,18 @@ async function processarPDFs(files) {
 // Mantém compatibilidade com função antiga
 async function processarPDF(file) {
   await processarPDFs([file]);
+}
+
+// Tira do nome da transportadora o prazo/serviço que vem junto na nota
+// ex.: "FITLOG - Normal (7 dias uteis)" -> "FITLOG"
+function limparNomeTransp(nome){
+  if(!nome) return nome;
+  var original = String(nome).trim(), t = original;
+  t = t.replace(/\s*[-–—]?\s*\(\s*\d+(?:\s*(?:a|-|à)\s*\d+)?\s*dias?[^)]*\)\s*$/i, '');          // (7 dias uteis)
+  t = t.replace(/\s*[-–—]\s*(?:normal|expressa?|expresso|econ[oô]mic[ao]|padr[aã]o|standard)?\s*[-–—]?\s*\d+(?:\s*(?:a|-|à)\s*\d+)?\s*dias?(?:\s*[úu]teis)?\s*$/i, ''); // - Normal - 7 dias
+  t = t.replace(/\s*[-–—]\s*(?:normal|expressa?|expresso|econ[oô]mic[ao]|padr[aã]o|standard)\s*$/i, '');   // - Normal
+  t = t.trim();
+  return t.length >= 2 ? t : original;
 }
 
 function fmtNF(nf){return nf.length>=5?nf.slice(0,-3)+'.'+nf.slice(-3):nf}
@@ -4256,7 +4268,14 @@ function renderNotasPanel(){
       <div style="height:100%;width:${pctUso}%;background:${corUso};transition:width .2s"></div>
     </div>
     ${pctUso>=80?'<div style="color:var(--accent2);font-size:9px;margin-bottom:8px">⚠️ Espaço quase no limite — remova notas antigas (🗑)</div>':''}
-    <button class="btn btn-primary" style="width:100%;padding:8px;font-size:11px" onclick="extrairMarcadasParaTela()">⬆ Extrair marcadas para a tela</button>`;
+    <button class="btn btn-primary" style="width:100%;padding:8px;font-size:11px" onclick="extrairMarcadasParaTela()">⬆ Extrair marcadas para a tela</button>
+    <button class="btn btn-secondary" style="width:100%;padding:8px;font-size:11px;margin-top:6px;${notasPainelMarcadas.size ? 'border-color:var(--accent2);color:var(--accent2)' : 'opacity:.5'}" onclick="excluirMarcadasArquivo()">🗑 Excluir marcadas (${notasPainelMarcadas.size})</button>
+    <div style="display:flex;gap:6px;margin-top:6px">
+      <select id="notasPanelDiasLimpar" onchange="window._diasLimparSel=parseInt(this.value,10);renderNotasPanel()" style="flex:1;min-width:0;background:#161714;border:1px solid var(--border);color:var(--text);padding:7px 6px;font-family:'Space Mono',monospace;font-size:10px;color-scheme:dark;border-radius:0">
+        ${[7,15,30,60].map(d => `<option value="${d}"${d===(window._diasLimparSel||30)?' selected':''}>Mais de ${d} dias (${notasArquivoMaisAntigas(d).length})</option>`).join('')}
+      </select>
+      <button class="btn btn-secondary" style="padding:7px 10px;font-size:10px;white-space:nowrap" onclick="window._diasLimparSel=parseInt(document.getElementById('notasPanelDiasLimpar').value,10);excluirAntigasArquivo()">🧹 Excluir antigas</button>
+    </div>`;
 }
 
 function togglePainelMarca(checkboxEl, nf){
@@ -4318,6 +4337,7 @@ function extrairMarcadasParaTela(){
     if(notas.some(n=>n.nf===nf)) return;
     const copia = JSON.parse(JSON.stringify(arq[nf]));
     delete copia._savedAt;
+    copia.transportadora = limparNomeTransp(copia.transportadora) || '';
     notas.push(copia);
     adicionadas++;
   });
@@ -4334,6 +4354,46 @@ function extrairMarcadasParaTela(){
   showMsg('⬆ ' + adicionadas + ' nota(s) extraída(s) para a tela.', 'ok');
 }
 
+// Exclusão em massa do arquivo (lê e grava uma vez só). Notas que estão na tela são preservadas,
+// porque o sistema as salva de volta no arquivo a cada alteração.
+function excluirLoteArquivo(nfs){
+  const arq = notasArquivoLer();
+  const antes = tamanhoStorageBytes(JSON.stringify(arq));
+  const naTela = new Set(notas.map(n => n.nf));
+  let removidas = 0, ignoradas = 0;
+  nfs.forEach(nf => {
+    if(!arq[nf]) return;
+    if(naTela.has(nf)){ ignoradas++; return; }
+    delete arq[nf]; notasPainelMarcadas.delete(nf); removidas++;
+  });
+  const payload = JSON.stringify(arq);
+  localStorage.setItem(NOTAS_ARQUIVO_KEY, payload);
+  const liberadoKB = Math.max(0, Math.round((antes - tamanhoStorageBytes(payload)) / 1024));
+  atualizarNotasHambBtn();
+  renderNotasPanel();
+  showMsg('🗑 ' + removidas + ' nota(s) excluída(s) do arquivo · ~' + liberadoKB + ' KB liberados' + (ignoradas ? ' · ' + ignoradas + ' ignorada(s) por estarem na tela' : ''), 'ok');
+}
+function excluirMarcadasArquivo(){
+  const nfs = [...notasPainelMarcadas];
+  if(!nfs.length){ showMsg('Marque ao menos uma nota para excluir.', 'err'); return; }
+  if(!confirm('Excluir ' + nfs.length + ' nota(s) marcada(s) do arquivo permanente?\n(Notas que estão na tela não são afetadas.)')) return;
+  excluirLoteArquivo(nfs);
+}
+// Notas arquivadas há mais de N dias (conta desde que foram upadas)
+function notasArquivoMaisAntigas(dias){
+  const limite = Date.now() - dias * 86400000;
+  return Object.values(notasArquivoLer()).filter(n => {
+    const t = new Date(n._savedAt).getTime();
+    return t && t < limite;
+  }).map(n => n.nf);
+}
+function excluirAntigasArquivo(){
+  const dias = parseInt(document.getElementById('notasPanelDiasLimpar').value, 10);
+  const nfs = notasArquivoMaisAntigas(dias);
+  if(!nfs.length){ showMsg('Nenhuma nota arquivada há mais de ' + dias + ' dias.', 'ok'); return; }
+  if(!confirm('Excluir ' + nfs.length + ' nota(s) arquivada(s) há mais de ' + dias + ' dias?\n(Notas que estão na tela não são afetadas.)')) return;
+  excluirLoteArquivo(nfs);
+}
 function removerDoArquivo(nf){
   if(!confirm('Remover a nota ' + fmtNF(nf) + ' do arquivo permanente?\n(Isso não afeta a nota se ela já estiver na tela.)')) return;
   notasArquivoRemover(nf);
@@ -6371,7 +6431,7 @@ async function salvarSessao() {
         cep: nota.cep || '',
         pedido: nota.pedido || '',
         pedidoCliente: nota.pedidoCliente || '',
-        transportadora: nota.transportadora || '',
+        transportadora: limparNomeTransp(nota.transportadora) || '',
         natureza: nota.natureza || '',
         emissao: nota.emissao || '',
         doc: nota.doc || '',
@@ -6478,7 +6538,7 @@ function carregarSessao(event) {
           cep: notaData.cep || '',
           pedido: notaData.pedido || '',
           pedidoCliente: notaData.pedidoCliente || '',
-          transportadora: notaData.transportadora || '',
+          transportadora: limparNomeTransp(notaData.transportadora) || '',
           natureza: notaData.natureza || '',
           emissao: notaData.emissao || '',
           doc: notaData.doc || '',
@@ -7329,10 +7389,10 @@ function abrirWhatsapp(chave, nome, vols, peso) {
     `*Volumes:* ${vols}\n` +
     `*Peso bruto:* ${pesoStr}\n\n` +
     `*HORÁRIO DE COLETA*
-     segunda feira: 13:00 ás 16:30
-     terça feira: 13:00 ás 16:30
-     quarta feira: 13:00 ás 16:30
-     quinta feira: 13:00 ás 16:30
+     segunda feira: 13:00 ás 16:00
+     terça feira: 13:00 ás 16:00
+     quarta feira: 13:00 ás 16:00
+     quinta feira: 13:00 ás 16:00
      sexta feira: 13:00 ás 15:30`;
 
   const url = `https://wa.me/${numero}?text=${encodeURIComponent(mensagem)}`;
